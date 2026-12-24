@@ -1,0 +1,19 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>StressRadar | NPA Forecaster</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 50% 31%,#3475aa 0,#133259 25%,#091a34 67%);color:#f5fbff;font:16px Arial,sans-serif;text-align:center;min-height:100vh;display:flex;flex-direction:column}body:before{content:'';position:absolute;inset:0;pointer-events:none;background:repeating-radial-gradient(circle at 50% 35%,transparent 0 60px,#a6d4ff26 61px,transparent 62px);mask-image:radial-gradient(circle at 50% 35%,black,transparent 460px)}header{display:flex;justify-content:space-between;padding:28px 6%;letter-spacing:2px;font-size:13px;align-items:center}b,small{color:#ffda83}main{margin:auto;width:min(94%,840px);position:relative}small{font:bold 11px Arial;letter-spacing:2px}h1{font-size:clamp(36px,6vw,70px);line-height:.98;letter-spacing:-.055em;margin:16px auto 7%}form{background:#16375bef;max-width:475px;border:1px solid #5585ac;border-radius:16px;padding:30px;margin:auto;box-shadow:0 0 40px #4ebced22}h2{font-size:20px;margin:4px 0 20px}input,button{font:inherit;padding:16px;width:100%;border-radius:8px;color:white;border:1px solid #6086ab;background:#102849;margin:6px 0}input::placeholder{color:#adc1d9}button{background:#366b9c;cursor:pointer;font-weight:bold}button:hover{background:#397fb9}div{position:relative}#eye,#help{width:auto;font-size:13px;background:none;border:none;color:#c1dffc;padding:10px}#eye{position:absolute;right:6px;top:7px}#help{display:block;margin-left:auto}footer{padding:28px;color:#adc1d9;font-size:13px}output{font-size:14px;color:#ffe299;display:block;margin-top:8px}
+</style>
+<header><span><b>◈</b> &nbsp; StressRadar</span><span>ANALYST PORTAL</span></header>
+<main><small>NPA INTELLIGENCE PLATFORM</small><h1>StressRadar<br><span style="font-size:.48em;letter-spacing:-.03em">NPA Forecasting System</span></h1>
+<form id=login><h2><b>◇</b> &nbsp; ENTER CREDENTIALS</h2><input id=uid required placeholder="Employee ID" autocomplete=username aria-label="Employee ID"><div><input type=password id=pwd placeholder=Password required autocomplete=current-password aria-label=Password style="padding-right:74px"><button id=eye type=button>Show</button></div><button type=button id=help>Forgot password?</button><button>Access secure portal →</button><output id=msg></output></form></main><footer>StressRadar &nbsp; · &nbsp; Portfolio risk laboratory</footer>
+<script>
+eye.onclick=()=>{pwd.type=pwd.type==='text'?'password':'text';eye.textContent=pwd.type==='text'?'Hide':'Show'}
+help.onclick=()=>msg.textContent='Ask your deployment owner to reset the portal password.'
+login.onsubmit=async e=>{
+ e.preventDefault()
+ try{let r=await fetch('/api/portal',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:uid.value.trim(),password:pwd.value})})
+ let html=await r.text();pwd.value=''
+ if(!r.ok||!html.includes('id="workspace"')){msg.textContent=r.status===404?'Start the Node server to sign in.':html.slice(0,105);return}
+ document.open();document.write(html);document.close()
+ }catch{msg.textContent='Server unavailable. Start the project with npm start.'}
+}
+</script></html>

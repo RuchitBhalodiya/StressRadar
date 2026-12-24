@@ -1,0 +1,6 @@
+node_modules/
+public/excel.js
+public/csv.js
+public/*-LICENSE.txt
+.env*
+.vercel/
