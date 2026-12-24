@@ -22,7 +22,7 @@ Open http://127.0.0.1:3000 and enter employee and the temporary password printed
 
 ## NPA model workbook
 
-Upload npadatasheet.xlsx directly or use the 68-column Model Excel or CSV template. The first 65 fields describe the portfolio and model outputs. PAN, LEI and CIN are optional, masked in account details and excluded from reports. No portfolio files are stored in this GitHub project. The private hosted demo uses a separate synthetic copy with these three identifiers removed.
+Upload npadatasheet.xlsx directly or use the 68-column Excel or CSV template. The first 65 fields describe the portfolio and model outputs. PAN, LEI and CIN are optional, masked in account details and excluded from reports. No portfolio files are stored in this GitHub project. The dashboard starts empty on every visit. Both downloads contain just one header row, matching the 68 original column names and order.
 
 The model view preserves account-level IRAC categories, risk scores, review flags, model version and base provisions. Forecasts add the selected 30, 60, 90 or 180-day probability-weighted standard balances to current non-standard balances. Alert flags are independent of classification. Conflicting customer names for the same ID trigger a review flag and separate exposure rows.
 
@@ -30,9 +30,9 @@ Stress scenarios multiply PD up to 100%. For this workbook, stressed ECL uses EA
 
 ## Basic workflow
 
-Choose Basic demo for 24 generated accounts. Alternatively open Column guide and sample file to download an example workbook. Upload an Excel workbook or comma-separated UTF-8 CSV, then choose a scenario. Select an ID in Accounts for risk signals. Provisioning explains the assumptions. Reports exports a risk register, a borrower-level large exposure screen and a printable dashboard.
+Upload an Excel workbook or comma-separated UTF-8 CSV, then choose a scenario. Select an ID in Accounts for risk signals. Provisioning explains the assumptions. Reports exports a risk register, a borrower-level large exposure screen and a printable dashboard.
 
-For basic portfolios, required columns are account_id, customer_name, outstanding_amount in rupees and dpd_days. Enter borrower_id consistently across loans to link exposures. Download the templates for optional fields. Enter explicit grades for doubtful and loss accounts. The model does not infer ageing beyond SUB. Use only trusted files with plain values.
+For basic portfolios, required columns are account_id, customer_name, outstanding_amount in rupees and dpd_days. Enter borrower_id consistently across loans to link exposures. Enter explicit grades for doubtful and loss accounts. The model does not infer ageing beyond SUB. Use only trusted files with plain values.
 
 ## Limits
 

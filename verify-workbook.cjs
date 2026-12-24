@@ -6,6 +6,10 @@ const elements={}
 const ctx=vm.createContext({ExcelJS:require('exceljs'),Papa:require('papaparse'),document:{getElementById:k=>elements[k]??={}},window:{scrollTo(){}},assert,file:{name:'test.xlsx',arrayBuffer:async()=>fs.readFileSync(file)}})
 vm.runInContext(source,ctx)
 vm.runInContext(`(async()=>{
+assert.equal(rows.length,0)
+assert.ok($('page').innerHTML.includes('No portfolio loaded'))
+assert.ok(chooser().includes("save('Template',[columns],true)"))
+assert.ok(chooser().includes("save('Template',[columns])"))
 await upload(file)
 assert.equal(rows.length,3000,$('error').textContent)
 assert.equal(columns.length,68)
@@ -21,5 +25,5 @@ stress=1.5;calculate();assert.ok(sum(rows,'ecl')>old)
 for(let h of [30,60,90,180]){horizon=h;calculate();assert.equal(rows[0].pd,rows[0].raw['pd'+h+'d']*stress)}
 save=(name,data)=>{assert.equal(data.length,3001);assert.ok(!data[0].some(k=>['pan','lei','cin'].includes(k)))}
 report('excel')
-load([fields,...sample],'basic');assert.equal(rows.length,24)
+load([fields,['A1','Test','Term loan','Retail',100,90,0,'',700,0,'B1']],'basic');assert.equal(rows.length,1)
 })()`,ctx).then(()=>console.log('All workbook checks passed')).catch(e=>{console.error(e);process.exitCode=1})
