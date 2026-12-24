@@ -17,13 +17,142 @@ section,dialog{background:var(--panel);border:1px solid var(--line);padding:24px
 .track{height:9px;border-radius:8px;background:var(--bg);overflow:hidden;margin:6px 0 16px}.track i{height:100%;display:block;border-radius:8px;background:var(--mint)}summary{cursor:pointer;color:var(--mint)}footer{color:var(--muted);font-size:12px;margin-top:30px}#error{color:var(--gold);overflow-wrap:anywhere}#nav{margin-bottom:auto}
 @media(max-width:900px){aside{position:static;width:100%;padding:12px 16px;display:block}.logo{margin:0 0 10px}.profile{display:none}#nav{display:flex;overflow:auto;gap:14px}aside button{white-space:nowrap;font-size:13px;padding:9px 6px;width:auto}main{margin:0;padding:26px 4%}section{padding:16px}svg{margin-right:6px}}
 @media print{aside,button,input,select,.drop{display:none}main{margin:0;padding:0}body,section{background:white;color:black;--ink:black;--muted:#333;--mint:#075;--gold:#532}section{break-inside:avoid}.scroll{overflow:visible}td,th{font-size:10px;padding:4px}}
+.queues{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));gap:9px;margin:15px 0}.queues button{text-align:left;font-size:14px}.queues b{display:block;color:var(--mint);font-size:22px}.queues select{font-size:13px;width:100%}dialog details{padding:12px 0;border-bottom:1px solid var(--line)}dialog td{white-space:normal;overflow-wrap:anywhere}dialog{width:min(650px,96vw)}.big{font-size:clamp(19px,1.75vw,28px)}main{overflow-wrap:anywhere}#page>section .row{margin-bottom:8px}
 </style>
 <body id="workspace"><aside><div class=logo><span style="color:#ffda83;font-size:27px">◈</span> StressRadar</div><div class=profile><div class=avatar>RB</div><div><b>Ruchit Bhalodiya</b><br><small>Credit Risk Analyst</small></div></div><nav id=nav></nav><button id=theme>☼　 Light mode</button><button onclick="location.reload()">↪　 Sign out</button></aside>
-<main><div id=page></div><footer>StressRadar · Educational model for ordinary term loans. Use synthetic data. Estimates require independent review and are unsuitable for regulatory submission.</footer></main>
+<main><div id=page></div><footer>StressRadar · Educational simulation. Use synthetic data. Estimates require independent review and are unsuitable for regulatory submission.</footer></main>
 <dialog id=detail></dialog>
 <script src="/excel.js"></script><script src="/csv.js"></script>
 <script>
 const $=id=>document.getElementById(id),esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+
+const columns='accountid customerid customername customertype producttype sector state branchcode relationshipmanagerid sanctiondate disbursementdate maturitydate tenuremonths sanctionedamount outstandingamount interestratepct repaymentfrequency collateralsecured collateraltype collateralvalue collaterallastvaluationdaysago restructuredflag restructurecount bureauscore bureauscore3mchange existingrelationshipyears kycriskcategory crossbankdpdreported currentratio dscr leverageratio dpd bouncecount6m limitutilizationpct iraccategory sma eclstage iracprovisionrate iracfloorprovision pd30d pd60d pd90d pd180d lgdestimate ead eclestimatedprovision recommendedprovision behavioralrisk100 riskscore100 ewssignalcount90d ewsprimarysignal ewsseverity npaalertflag outoforderflag smawatchflag ewsalertflag anyalertflag alertpriority alertreason needsreview approvalstatus overridereason macroreporateatsanction modelversion snapshotdate pan lei cin'.split(' ')
+const titles='Account ID|Customer ID|Customer name|Customer type|Product|Sector|State|Branch|Relationship manager|Sanction date|Disbursement date|Maturity date|Tenure (months)|Sanctioned|Outstanding|Interest (%)|Repayment|Secured|Security type|Collateral|Valuation age (days)|Restructured|Restructures|Bureau score|Score change (3m)|Relationship (years)|KYC risk|Cross-bank delinquency|Current ratio|DSCR|Leverage|Days past due|Bounces (6m)|Utilisation (%)|IRAC|SMA|ECL stage|IRAC rate|IRAC floor|30-day PD|60-day PD|90-day PD|180-day PD|LGD|EAD|Estimated ECL|Recommended|Behavioural risk /100|Risk score /100|Signals (90d)|Primary signal|Severity|NPA alert|Out of order|SMA watch|EWS alert|Any alert|Priority|Reason|Needs review|Approval|Override|Repo rate at sanction (%)|Model|Snapshot|PAN|LEI|CIN'.split('|')
+const norm=k=>String(k).trim().toLowerCase().replace(/[\s_-]/g,'')
+const extended=()=>Boolean(rows[0]?.raw)
+let horizon=90,queue='',matches=[]
+const flags=[17,21,27,52,53,54,55,56,59],dates=[9,10,11,64],rates=[37,39,40,41,42,43],amounts=[13,14,19,38,44,45,46]
+function asDate(v){
+ if(/^\d+(\.\d+)?$/.test(v)&&+v>0&&+v<100000)return new Date((Math.floor(+v)-25569)*86400000).toISOString().slice(0,10)
+ return v
+}
+function parse(data){
+ const names=data[0]?.map(norm)||[]
+ if(!names.some(k=>['pd90d','iracfloorprovision','eclstage','recommendedprovision','iraccategory','ewsprimarysignal'].includes(k))){
+ const alias={accountid:'account_id',customername:'customer_name',customerid:'borrower_id',dpd:'dpd_days'}
+ return simpleParse([names.map(k=>alias[k]||fields.find(f=>norm(f)===k)||k),...data.slice(1)])
+ }
+ if(data.length<2||data.length>10001)throw Error('Provide 1 to 10,000 rows.')
+ if(new Set(names).size!==names.length)throw Error('Duplicate headers found.')
+ const mapping=columns.map(k=>names.indexOf(k))
+ const missing=columns.slice(0,65).filter((k,i)=>mapping[i]<0)
+ if(missing.length)throw Error('Missing model columns: '+missing.join(', ')+'. Use the 68-column template.')
+ const seen=new Set(),customers=new Map(),conflicts=new Set()
+ const result=data.slice(1).map((row,j)=>{
+ const r={},fail=k=>{throw Error('Row '+(j+2)+' — check '+k)}
+ columns.forEach((k,i)=>{
+ let v=String(row[mapping[i]]??'').trim()
+ if(!v&&i<65&&i!==61)fail(k)
+ if(flags.includes(i)){
+ if(!/^(true|false|1|0|yes|no)$/i.test(v))fail(k)
+ v=/^(true|1|yes)$/i.test(v)
+ }else if(dates.includes(i))v=asDate(v)
+ else if([12,13,14,15,19,20,22,23,24,25,28,29,30,31,32,33,47,48,49,62,...amounts,...rates].includes(i)){
+ const percent=v.endsWith('%')
+ if(percent&&![15,33,62,...rates].includes(i))fail(k)
+ let num=v.replace(/%$/,'').replaceAll(',','')
+ if(!num.trim())fail(k)
+ v=Number(num)/(percent&&rates.includes(i)?100:1)
+ if(!Number.isFinite(v)||rates.includes(i)&&(v<0||v>1)||amounts.includes(i)&&v<0||i===14&&v===0||[47,48].includes(i)&&(v<0||v>100)||[31,32,49].includes(i)&&(!Number.isInteger(v)||v<0))fail(k)
+ }
+ r[k]=v
+ })
+ if(seen.has(r.accountid))fail('duplicate account ID');seen.add(r.accountid)
+ if(customers.has(r.customerid)&&customers.get(r.customerid)!==r.customername)conflicts.add(r.customerid)
+ customers.set(r.customerid,r.customername)
+ if(!['Standard','Sub-Standard','Doubtful 1','Doubtful 2','Doubtful 3','Loss'].includes(r.iraccategory))fail('iraccategory')
+ if(!['Stage 1','Stage 2','Stage 3'].includes(r.eclstage))fail('eclstage')
+ const npa=r.iraccategory!=='Standard'
+ return {raw:r,id:r.accountid,name:r.customername,borrower:r.customerid,sector:r.sector,product:r.producttype,amt:r.outstandingamount,dpd:r.dpd,npa,band:npa?r.iraccategory:r.sma,stage:r.eclstage,provision:r.iracfloorprovision,lgd:r.lgdestimate}
+ })
+ for(const x of result){x.conflict=conflicts.has(x.borrower);x.reportID=x.conflict?x.borrower+" / "+x.id:x.borrower}
+ return result
+}
+function calculate(){
+ if(!extended())return simpleCalculate()
+ for(const x of rows){
+ const r=x.raw
+ x.pd=Math.min(1,r['pd'+horizon+'d']*stress)
+ x.flow=x.npa?0:x.amt*x.pd
+ const base=r.eclstage==='Stage 1'?r.pd90d:r.pd180d
+ x.ecl=stress===1?r.eclestimatedprovision:r.ead*r.lgdestimate*Math.min(1,base*stress)
+ x.rec=stress===1?r.recommendedprovision:Math.max(x.provision,x.ecl)
+ }
+}
+const syntheticButton=()=>typeof syntheticRows==='undefined'?'':'<button class=primary onclick="load(syntheticRows,\'Synthetic portfolio · 3,000 accounts\')">Open 3,000 loans</button>'
+function modelControls(){return `<div class=row>${scenario()}<label>Forecast &nbsp;<select onchange="horizon=+this.value;show(current)">${[30,60,90,180].map(t=>`<option value="${t}" ${horizon===t?'selected':''}>${t} days</option>`).join('')}</select></label><button onclick="rows=[];source='';show(0)">Change file</button></div>`}
+const explanation=`<details><summary>Calculation guide</summary><p>IRAC determines NPA status. NPA alerts, SMA watch flags and review status are separate workbook fields. Current gross NPA is non-standard outstanding divided by total outstanding.</p><p>Forecast additions use each standard balance multiplied by its selected probability of default (PD). The estimate assumes no recoveries or changes in balances. Stress multiplies the selected PD up to 100%. It leaves supplied classifications and alerts unchanged.</p><p>Base provisions come directly from the workbook. For stress scenarios, estimated credit loss (ECL) uses exposure at default × loss given default × stressed PD, using 90 days for Stage 1 and 180 days for Stages 2–3, matching this workbook. The scenario recommendation is the higher of ECL and the IRAC floor per loan. The forecast horizon changes the outlook only.</p></details>`
+const queues={'Needs review':x=>x.raw.needsreview,'Any alert':x=>x.raw.anyalertflag,'NPA alert':x=>x.raw.npaalertflag,'Out of order':x=>x.raw.outoforderflag,'SMA watch':x=>x.raw.smawatchflag,'EWS alert':x=>x.raw.ewsalertflag,'High severity':x=>x.raw.ewsseverity==='High','ID conflict':x=>x.conflict,'NPA':x=>x.npa,'DSCR below 1':x=>x.raw.dscr<1,'Restructured':x=>x.raw.restructuredflag,'Cross-bank DPD':x=>x.raw.crossbankdpdreported,'Over limit':x=>x.raw.limitutilizationpct>100}
+function modelDashboard(){
+ const total=sum(rows,'amt'),bad=rows.filter(x=>x.npa),npa=sum(bad,'amt'),flow=sum(rows,'flow')
+ const ids=new Set(rows.filter(x=>x.conflict).map(x=>x.borrower))
+ const snapshot=[...new Set(rows.map(x=>x.raw.snapshotdate))],version=[...new Set(rows.map(x=>x.raw.modelversion))]
+ return modelControls()+cards([['Outstanding',fmt(total)],['Gross NPA · '+bad.length+' loans',pct(npa/total)], [horizon+'-day projected NPA',pct((npa+flow)/total)],['Recommended provision',fmt(sum(rows,'rec'))]])+`
+ <section><div class=row><h2>Default outlook</h2><small>${esc(snapshot.length===1?snapshot[0]:'Multiple snapshots')} · ${esc(version.length===1?version[0]:'Multiple models')}</small></div>
+ <p>Current NPA of <b>${fmt(npa)}</b> could rise by <b>${fmt(flow)}</b> to <b>${fmt(npa+flow)}</b> in ${horizon} days under this scenario.</p>
+ ${[30,60,90,180].map(d=>{const f=rows.reduce((s,x)=>s+(x.npa?0:x.amt*Math.min(1,x.raw['pd'+d+'d']*stress)),0);return `<div class=row><b>${d} days</b><small>${fmt(npa+f)} · ${pct((npa+f)/total)}</small></div><div class=track><i style="width:${pct((npa+f)/total)};background:var(--${d===horizon?'gold':'mint'})"></i></div>`}).join('')}
+ ${explanation}</section>
+ <section><h2>Early warnings & review</h2><p>Select a group to see its accounts. A loan can appear in several groups.</p><div class=queues>${Object.entries(queues).map(([k,test])=>`<button onclick="queue='${k}';show(1)">${k}<b>${rows.filter(test).length}</b></button>`).join('')}</div>
+ ${ids.size?`<p>${ids.size} customer IDs have conflicting names. Their accounts are kept separate in borrower reports.</p>`:''}</section>
+ <div class=grid><section><h2>Asset quality</h2>${bars('band')}</section><section><h2>Top sectors</h2>${bars('sector')}</section></div>
+ <section><h2>Product mix</h2>${table(['Product','Loans','Balance','NPA','Recommended'],group('product').map(([k,a])=>[esc(k),a.length,fmt(sum(a,'amt')),fmt(sum(a.filter(x=>x.npa),'amt')),fmt(sum(a,'rec'))]))}</section>
+ <details><summary>Upload another portfolio or download templates</summary>${chooser()}</details>`
+}
+
+const dimensions={customertype:'Customer type',producttype:'Product',sector:'Sector',state:'State',iraccategory:'IRAC',sma:'SMA',eclstage:'ECL stage',ewsseverity:'Severity',ewsprimarysignal:'Signal',alertpriority:'Priority',approvalstatus:'Approval',kycriskcategory:'KYC risk',collateraltype:'Collateral'}
+function modelAccounts(){
+ const selected=queue;queue=''
+ return `<section><div class=row><input type=search id=q placeholder="Name, ID, branch or RM" aria-label="Search" oninput="filterRows(0)"><select id=filter aria-label="Queue" onchange="filterRows(0)"><option value="">All accounts</option>${Object.keys(queues).map(k=>`<option ${k===selected?'selected':''}>${k}</option>`).join('')}</select><button onclick="show(1)">Reset filters</button></div>
+ <div class=queues>${Object.entries(dimensions).map(([key,label])=>`<select id="dim${key}" aria-label="${label}" onchange="filterRows(0)"><option value="">All · ${label}</option>${[...new Set(rows.map(x=>x.raw[key]))].sort().map(v=>`<option>${esc(v)}</option>`).join('')}</select>`).join('')}</div>
+ <div class=row><select id=sortBy aria-label="Sort" onchange="filterRows(0)"><option value="priority">Priority first</option><option value="risk">Risk score</option><option value="pd">Default probability</option><option value="amt">Balance</option><option value="dpd">Days past due</option></select><button onclick="exportModel(matches.map(i=>rows[i]),false)">↓ Filtered CSV</button></div><div id=results></div></section>`
+}
+function filterModel(n){
+ offset=n
+ const term=$('q').value.trim().toLowerCase(),test=queues[$('filter').value],filters=Object.keys(dimensions).map(k=>[k,$('dim'+k).value]).filter(a=>a[1])
+ const key=$('sortBy').value,rank=x=>key==='priority'?({Critical:4,High:3,Medium:2,Low:1}[x.raw.alertpriority]||0):key==='risk'?x.raw.riskscore100:x[key]
+ matches=rows.map((x,i)=>i).filter(i=>{
+ const x=rows[i],r=x.raw
+ return (!test||test(x))&&filters.every(([k,v])=>r[k]===v)&&[x.id,x.name,x.borrower,x.sector,r.branchcode,r.relationshipmanagerid,r.alertreason].some(k=>k.toLowerCase().includes(term))
+ }).sort((a,b)=>rank(rows[b])-rank(rows[a])||rows[b].pd-rows[a].pd)
+ $('results').innerHTML=`<p>${matches.length} loans · ${fmt(sum(matches.map(i=>rows[i]),'amt'))} outstanding</p>`+table(['Account','Borrower','Priority','Risk /100','DPD','Grade',horizon+'d PD','Balance'],matches.slice(n,n+25).map(i=>{
+ const x=rows[i],r=x.raw
+ return [`<button class=link onclick="inspectLoan(${i})">${esc(x.id)}</button>`,esc(x.name),esc(r.alertpriority),r.riskscore100,x.dpd,esc(x.band),pct(x.pd),fmt(x.amt)]
+ }))+`<div class=row><button ${n===0?'disabled':''} onclick="filterRows(offset-25)">Previous</button><small>${matches.length?n+1:0}–${Math.min(n+25,matches.length)} of ${matches.length}</small><button ${n+25>=matches.length?'disabled':''} onclick="filterRows(offset+25)">Next</button></div>`
+}
+function inspectModel(x){
+ const r=x.raw
+ function value(i){
+ const v=r[columns[i]]
+ if(i>=65)return v&&v!=='NA'&&v!=='MASKED'?'••••'+esc(v.slice(-4)):'—'
+ return amounts.includes(i)?money(v):rates.includes(i)?pct(v):flags.includes(i)?v?'Yes':'No':esc(v||v===0?v:'—')
+ }
+ $('detail').innerHTML=`<div class=row><h2>${esc(x.name)}</h2><button onclick="document.getElementById('detail').close()">Close</button></div><p>${esc(x.id)} · ${esc(r.iraccategory)} · ${esc(r.eclstage)}</p>
+ <b>${esc(r.alertpriority)} · ${esc(r.approvalstatus)}</b><p>${esc(r.alertreason)} · ${esc(r.ewsprimarysignal)}</p>
+ ${x.conflict?'<p>Customer ID also belongs to a different name in this file.</p>':''}
+ ${cards([[horizon+'d PD · '+stress+'×',pct(x.pd)],['Recommended · '+stress+'×',fmt(x.rec)]])}
+ <h3>Workbook values</h3>${[['Risk & early warnings',47,62],['Classification & provisions',34,47],['Financials & repayment',23,34],['Collateral & restructuring',17,23],['Loan terms',9,17],['Customer & branch',0,9],['Model & identifiers',62,68]].map(([label,a,b])=>`<details ${a===47?'open':''}><summary>${label}</summary>${table(['Field','Value'],titles.slice(a,b).map((t,i)=>[t,value(a+i)]))}</details>`).join('')}`
+ $('detail').showModal();$('detail').scrollTop=0
+}
+function modelProvisions(){
+ return scenario()+cards([['IRAC floor',fmt(sum(rows,'provision'))],['Estimated ECL',fmt(sum(rows,'ecl'))],['Recommended',fmt(sum(rows,'rec'))],['Above floor',fmt(sum(rows,'rec')-sum(rows,'provision'))]])+['stage','band'].map(k=>`<section><h2>${k==='stage'?'ECL stage':'Asset classification'}</h2>${table(['Group','Loans','Outstanding','Floor','ECL','Recommended'],group(k).map(([v,a])=>[esc(v),a.length,...['amt','provision','ecl','rec'].map(key=>money(sum(a,key)))]))}</section>`).join('')+'<section>'+explanation+'</section>'
+}
+function exportModel(list,excel){
+ if(!list.length)return
+ const keys=columns.slice(0,65)
+ save('risk-register',[keys.concat(['id_conflict','stress_multiplier','horizon_days','scenario_pd','projected_addition','scenario_ecl','scenario_recommended']),...list.map(x=>keys.map(k=>x.raw[k]).concat([x.conflict,stress,horizon,x.pd,x.flow,x.ecl,x.rec]))],excel)
+}
+
+
 const pages=['Portfolio Dashboard','Accounts (360°)','Provisioning','Reports & Export','Official Sources','My Profile']
 const icons=['M3 3V21H21 M7 15L12 9L15 12L21 5','M3 4H21V20H3Z M3 9H21M3 14H21M10 4V20','M5 2H19V22H5Z M8 6H16M9 11H10M14 11H15M9 16H10M14 16H15','M5 3H14L19 8V21H5Z M14 3V8H19M9 13H15M9 17H15','M2 8L12 2L22 8ZM5 11V18M12 11V18M19 11V18M2 21H22','M8 7a4 4 0 1 0 8 0a4 4 0 1 0 -8 0M4 21a8 7 0 0 1 16 0Z']
 const labels=['Board summary','Account-level view','Provisioning engine','Management reports','Regulatory reference','Employee workspace']
@@ -32,7 +161,7 @@ const sample=Array.from({length:24},(_,i)=>['RB-'+(1001+i),'Demo borrower '+(i+1
 let rows=[],source='',stress=1,threshold=5,start=new Date(),current=0
 const sum=(a,k)=>a.reduce((s,x)=>s+x[k],0),money=n=>'₹'+n.toLocaleString('en-IN',{maximumFractionDigits:2}),pct=n=>(100*n).toFixed(2)+'%'
 const fmt=n=>n>=1e7?'₹'+(n/1e7).toFixed(2)+' Cr':n>=1e5?'₹'+(n/1e5).toFixed(2)+' L':money(n)
-function parse(data){
+function simpleParse(data){
  if(data.length<2||data.length>10001)throw Error('Provide 1 to 10,000 loan rows.')
  const head=data[0].map(h=>String(h).trim().toLowerCase().replace(/^\uFEFF/,'').replace(/\s+/g,'_'))
  if(new Set(head).size!==head.length)throw Error('Remove duplicate headers.')
@@ -65,8 +194,8 @@ function parse(data){
  }
  return list
 }
-function calculate(){for(let x of rows){x.pd=Math.min(1,x.base*stress);x.ecl=x.pd*x.amt*x.lgd;x.flow=x.npa?0:x.amt*x.pd}}
-function load(data,name){let result=parse(data);rows=result;source=name;stress=1;show(0)}
+function simpleCalculate(){for(let x of rows){x.pd=Math.min(1,x.base*stress);x.ecl=x.pd*x.amt*x.lgd;x.flow=x.npa?0:x.amt*x.pd}}
+function load(data,name){let result=parse(data);rows=result;horizon=90;queue="";source=name;stress=1;show(0)}
 async function upload(file){
  if(!file)return
  try{
@@ -75,7 +204,7 @@ async function upload(file){
  if(/\.xlsx$/i.test(file.name)){
  let book=new ExcelJS.Workbook();await book.xlsx.load(await file.arrayBuffer())
  let sheet=book.worksheets[0];if(!sheet||sheet.rowCount>10001||sheet.columnCount>100)throw Error('Check first worksheet dimensions.')
- sheet.eachRow(r=>{let a=[];r.eachCell((cell,j)=>{if(cell.formula)throw Error('Paste values instead of formulas.');a[j-1]=cell.text});data.push(a)})
+ sheet.eachRow(r=>{let a=[];r.eachCell((cell,j)=>{if(cell.formula)throw Error('Paste values instead of formulas.');a[j-1]=cell.value instanceof Date?cell.value.toISOString().slice(0,10):cell.text});data.push(a)})
  }else if(/\.csv$/i.test(file.name)){
  let result=Papa.parse(await file.text(),{skipEmptyLines:'greedy',delimiter:','})
  if(result.errors.length)throw Error('Check CSV quotes and commas.')
@@ -95,44 +224,44 @@ const cards=items=>'<div class=grid>'+items.map(([k,v])=>`<section><small>${k}</
 const table=(head,data)=>`<div class=scroll><table><thead><tr>${head.map(x=>'<th>'+x+'</th>').join('')}</tr></thead><tbody>${data.map(row=>'<tr>'+row.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')}</tbody></table></div>`
 function group(key){let map=new Map();for(let x of rows){if(!map.has(x[key]))map.set(x[key],[]);map.get(x[key]).push(x)}return [...map].sort((a,b)=>sum(b[1],'amt')-sum(a[1],'amt'))}
 function bars(key){let total=sum(rows,'amt');return group(key).slice(0,8).map(([label,list])=>`<div class=row><span>${esc(label)}</span><small>${fmt(sum(list,'amt'))} · ${pct(sum(list,'amt')/total)}</small></div><div class=track><i style="width:${pct(sum(list,'amt')/total)};background:${list[0].npa&&key==='band'?'var(--gold)':'var(--mint)'}"></i></div>`).join('')}
-function chooser(){return `<section><div class=row><div><h2>Upload loan portfolio</h2><small>Excel or CSV · processed in this tab only</small></div><div class=row><button class=gold onclick="save('Template',[fields],true)">↓ Excel template</button><button class=gold onclick="save('Template',[fields])">↓ CSV template</button></div></div>
+function chooser(){return `<section><div class=row><h2>68-column NPA workbook</h2>${syntheticButton()}</div><p>Upload npadatasheet.xlsx directly. Includes 30, 60, 90 and 180-day forecasts, ECL stages, financial ratios and alert queues. PAN, LEI and CIN are optional and excluded from reports.</p><div class=row><button onclick="save('Model',[columns],true)">↓ Model Excel template</button><button onclick="save('Model',[columns])">↓ Model CSV template</button></div></section><section><div class=row><div><h2>Upload loan portfolio</h2><small>Excel or CSV · processed in this tab only</small></div><div class=row><button class=gold onclick="save('Template',[fields],true)">↓ Basic Excel</button><button class=gold onclick="save('Template',[fields])">↓ Basic CSV</button></div></div>
 <label class=drop><span class=up>↥</span><b>Drop your .xlsx or .csv file here, or click to browse</b><small>account_id &nbsp; · &nbsp; customer_name &nbsp; · &nbsp; outstanding_amount &nbsp; · &nbsp; dpd_days</small><input type=file accept=".xlsx,.csv" onchange="upload(this.files[0]);this.value=''"></label>
-<div role=alert id=error></div><div class=row><small>One row per loan, amounts in rupees. Include borrower_id to link facilities.<br>Use the first sheet, up to 10,000 loans and 8 MB. Reloading clears the data.</small><button class=primary onclick="load([fields,...sample],'Synthetic portfolio')">Explore demo →</button></div>
-<details style="margin-top:16px"><summary>Column guide and sample file</summary><p>The four columns above are required. Use positive outstanding balances and whole days past due. Optional fields include product, sector, sanctioned amount, collateral, bureau score (300–900), borrower ID and IRAC grade. Enter STD, SUB, D1, D2, D3 or LOSS. Supply doubtful grades explicitly. Use unique text IDs and values only.</p><button onclick="save('Example',[fields,...sample],true)">Download 24 example loans</button></details></section>`}
+<div role=alert id=error></div><div class=row><small>One row per loan, amounts in rupees. Include borrower_id to link facilities.<br>Use the first sheet, up to 10,000 loans and 8 MB. Reloading clears the data.</small><button class=primary onclick="load([fields,...sample],'Synthetic portfolio')">Basic demo · 24 loans</button></div>
+<details style="margin-top:16px"><summary>Column guide and sample file</summary><p>For basic files, the four columns above are required. Use positive outstanding balances and whole days past due. Optional fields include product, sector, sanctioned amount, collateral, bureau score (300–900), borrower ID and IRAC grade. Enter STD, SUB, D1, D2, D3 or LOSS. Supply doubtful grades explicitly. Use unique text IDs and values only.</p><button onclick="save('Example',[fields,...sample],true)">Download 24 example loans</button></details></section>`}
 const scenario=()=>`<label>Scenario &nbsp; <select onchange="stress=+this.value;show(current)">${[[.75,'Upside · 0.75×'],[1,'Base · 1×'],[1.5,'Stress · 1.5×'],[2,'Severe · 2×']].map(([n,t])=>`<option value="${n}" ${stress===n?'selected':''}>${t}</option>`).join('')}</select></label>`
 const method=`<details><summary>How the estimates work</summary><p>This ordinary term-loan simulation flags balances beyond 90 DPD and supplied NPA grades, then flags linked facilities with the same borrower ID. Missing IDs default to the account ID. Verify borrower links and ageing before interpreting results.</p>
 <p>Illustrative 12-month default probabilities are 1% at 0 days, 5% at 1–30, 20% at 31–60 and 55% at 61–90. Scores below 650 multiply these by 1.5. The selected scenario scales them again, capped at 100%. NPA accounts stay at 100%. These assumptions have no historical calibration.</p>
 <p>Projected NPA = existing NPA + performing balances weighted by default probability. Balances remain constant with no cures, repayments or write-offs. ECL proxy = outstanding × default probability × loss given default. Recovery is assumed at 70% of collateral capped to exposure before applying the haircut.</p>
 <p>Simplified provision assumptions use 0.4% for performing loans, 15% for SUB with collateral and 25% without. D1, D2 and D3 use 25%, 40% and 100% of covered balances respectively plus the full uncovered balance. LOSS uses 100%. Missing collateral defaults to zero. Flagged accounts without a more severe grade default to SUB. Product exceptions, validated security, discounting, lifetime staging and automatic age migration are excluded.</p></details>`
-function dashboard(){
+function dashboard(){if(extended())return modelDashboard();
  if(!rows.length)return chooser()
  let total=sum(rows,'amt'),bad=sum(rows.filter(x=>x.npa),'amt'),flow=sum(rows,'flow')
  return `<div class=row>${scenario()}<button onclick="rows=[];source='';show(0)">Clear portfolio</button></div>${cards([['Outstanding',fmt(total)],['Gross NPA',pct(bad/total)],['12-month projected NPA',pct((bad+flow)/total)],['Expected loss',fmt(sum(rows,'ecl'))]])}
  <section><div class=row><h2>12-month NPA outlook</h2><button onclick="show(1)">Review accounts →</button></div><p>At ${stress}× default risk, an estimated <b>${fmt(flow)}</b> could move into NPA, bringing the total from ${fmt(bad)} to ${fmt(bad+flow)}.</p><div class=track style="height:18px;display:flex"><i style="width:${pct(bad/total)}"></i><i style="background:var(--gold);width:${pct(flow/total)}"></i></div><small>● Existing NPA &nbsp; <span style="color:var(--gold)">● Projected additions</span></small></section>
- <div class=grid><section><h2>Asset quality</h2><p>Outstanding by grade</p>${bars('band')}</section><section><h2>Sector exposure</h2><p>Largest sectors by balance</p>${bars('sector')}</section></div><section>${method}</section><details><summary>Replace portfolio or get templates</summary>${chooser()}</details>`
+ <div class=grid><section><h2>Asset quality</h2><p>Outstanding by grade</p>${bars('band')}</section><section><h2>Sector exposure</h2><p>Largest sectors by balance</p>${bars('sector')}</section></div><section>${extended()?explanation:method}</section><details><summary>Replace portfolio or get templates</summary>${chooser()}</details>`
 }
 let offset=0
-function accounts(){return `<section><div class=row><input type=search id=q placeholder="Search name, ID or sector" aria-label="Search accounts" oninput="filterRows(0)"><select id=filter aria-label="Filter accounts" onchange="filterRows(0)"><option>All accounts</option><option>NPA</option><option>Performing</option><option>Watchlist</option></select></div><div id=results></div></section>`}
-function filterRows(n){
+function accounts(){if(extended())return modelAccounts();return `<section><div class=row><input type=search id=q placeholder="Search name, ID or sector" aria-label="Search accounts" oninput="filterRows(0)"><select id=filter aria-label="Filter accounts" onchange="filterRows(0)"><option>All accounts</option><option>NPA</option><option>Performing</option><option>Watchlist</option></select></div><div id=results></div></section>`}
+function filterRows(n){if(extended())return filterModel(n);
  offset=n
  let term=$('q').value.toLowerCase(),a=rows.map((x,i)=>[x,i]).filter(([x])=>[true,x.npa,!x.npa,!x.npa&&x.pd>=.15][$('filter').selectedIndex]&&[x.id,x.name,x.sector,x.borrower].some(k=>k.toLowerCase().includes(term))).sort(([a],[b])=>b.pd-a.pd)
  $('results').innerHTML=table(['Account','Borrower','Balance','DPD','Grade','12m PD'],a.slice(n,n+25).map(([x,i])=>[`<button class=link onclick="inspectLoan(${i})">${esc(x.id)}</button>`,esc(x.name),money(x.amt),x.dpd,x.band,pct(x.pd)]))+`<div class=row style="margin-top:15px"><button ${n===0?'disabled':''} onclick="filterRows(offset-25)">Previous</button><small>${a.length?n+1:0}–${Math.min(n+25,a.length)} of ${a.length} · Watchlist = performing PD ≥15%</small><button ${n+25>=a.length?'disabled':''} onclick="filterRows(offset+25)">Next</button></div>`
 }
-function inspectLoan(i){
+function inspectLoan(i){if(extended())return inspectModel(rows[i]);
  let x=rows[i];$('detail').innerHTML=`<div class=row><h2>${esc(x.name)}</h2><button onclick="document.getElementById('detail').close()">Close</button></div><p>${esc(x.id)} · ${esc(x.product)} · ${esc(x.sector)}</p>
  ${table(['Loan details','Value'],[['Borrower ID',esc(x.borrower)],['Sanctioned',x.limit?money(x.limit):'—'],['Outstanding',money(x.amt)],['Collateral',money(x.security)],['Bureau score',x.score||'—'],['Days past due',x.dpd],['Classification',x.band],['PD / LGD',pct(x.pd)+' / '+pct(x.lgd)],['Provision',money(x.provision)],['ECL proxy',money(x.ecl)]])}<h3>Early warning signals</h3><p>${x.signals}</p>`;$('detail').showModal()
 }
-function provisions(){let p=sum(rows,'provision'),e=sum(rows,'ecl');return scenario()+cards([['IRAC proxy',fmt(p)],['ECL proxy',fmt(e)],['ECL minus provision',fmt(e-p)]])+`<section><h2>Provision by grade</h2>${table(['Grade','Loans','Exposure','IRAC proxy','ECL proxy'],group('band').map(([k,a])=>[k,a.length,...['amt','provision','ecl'].map(t=>money(sum(a,t)))]))}</section><section>${method}</section>`}
-function report(kind){
+function provisions(){if(extended())return modelProvisions();let p=sum(rows,'provision'),e=sum(rows,'ecl');return scenario()+cards([['IRAC proxy',fmt(p)],['ECL proxy',fmt(e)],['ECL minus provision',fmt(e-p)]])+`<section><h2>Provision by grade</h2>${table(['Grade','Loans','Exposure','IRAC proxy','ECL proxy'],group('band').map(([k,a])=>[k,a.length,...['amt','provision','ecl'].map(t=>money(sum(a,t)))]))}</section><section>${extended()?explanation:method}</section>`}
+function report(kind){if(extended()&&kind!=='large')return exportModel(rows,kind==='excel');
  let data=[['account_id','borrower_id','customer_name','product','sector','outstanding_inr','dpd','grade','pd_pct','lgd_pct','irac_proxy','ecl_proxy','signals','scenario_multiplier'],...rows.map(x=>[x.id,x.borrower,x.name,x.product,x.sector,x.amt,x.dpd,x.band,+(100*x.pd).toFixed(4),+(100*x.lgd).toFixed(4),+x.provision.toFixed(2),+x.ecl.toFixed(2),x.signals,stress])]
  if(kind==='large')data=[['borrower_id','facilities','total_outstanding_inr','npa_outstanding_inr'],...large().map(([k,a])=>[k,a.length,sum(a,'amt'),sum(a.filter(x=>x.npa),'amt')])]
  save(kind+'-review',data,kind==='excel')
 }
-const large=()=>group('borrower').filter(([,a])=>sum(a,'amt')>=threshold*1e7)
-function reports(){return `<section><h2>Account risk register</h2><p>Balances, grades, early warnings and provision estimates at ${stress}× default risk.</p><div class=row><button onclick="report('excel')">↓ Excel workbook</button><button onclick="report('csv')">↓ CSV file</button><button onclick="show(0);print()">Print summary / PDF</button></div></section>
+const large=()=>group(extended()?'reportID':'borrower').filter(([,a])=>sum(a,'amt')>=threshold*1e7)
+function reports(){return `<section><h2>Account risk register</h2><p>Model reports exclude PAN, LEI and CIN. Balances, grades, warnings and estimates at ${stress}× default risk.</p><div class=row><button onclick="report('excel')">↓ Excel workbook</button><button onclick="report('csv')">↓ CSV file</button><button onclick="show(0);print()">Print summary / PDF</button></div></section>
 <section><h2>Large exposure review</h2><p>CRILC-style internal screening by borrower ID. This extract uses outstanding balances only and cannot be filed with RBI.</p><label>Minimum ₹ crore &nbsp;<input style="width:100px" type=number min=0 step=any value="${threshold}" onchange="if(this.value&&this.validity.valid){threshold=+this.value;show(3)}else this.value=threshold"></label><p>${large().length} qualifying borrowers</p><button onclick="report('large')" ${large().length?'':'disabled'}>↓ Borrower CSV</button></section>`}
-function sources(){return `<section><h2>Reserve Bank of India</h2><p>Read the commercial bank directions, particularly paragraphs 42–44 and 85–91. Review the applicable version and amendments before use.</p><a target=_blank rel=noopener href="https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=13146">Income recognition, asset classification and provisioning ↗</a></section><section><h2>Further reading</h2><p><a href="https://www.rbi.org.in/" target=_blank rel=noopener>RBI publications and notifications ↗</a></p><a href="https://www.mca.gov.in/" target=_blank rel=noopener>Ministry of Corporate Affairs · Indian accounting standards ↗</a></section><section>${method}</section>`}
-function profile(){return `<section><h2>Ruchit Bhalodiya</h2><p>Credit Risk Analyst · StressRadar</p>${table(['Workspace','Details'],[['Session started',start.toLocaleString('en-IN')],['Loan records',rows.length],['Data retention','Current tab only'],['Model','Term loan simulation']])}</section>`}
+function sources(){return `<section><h2>Reserve Bank of India</h2><p>Read the commercial bank directions, particularly paragraphs 42–44 and 85–91. Review the applicable version and amendments before use.</p><a target=_blank rel=noopener href="https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=13146">Income recognition, asset classification and provisioning ↗</a></section><section><h2>Further reading</h2><p><a href="https://www.rbi.org.in/" target=_blank rel=noopener>RBI publications and notifications ↗</a></p><a href="https://www.mca.gov.in/" target=_blank rel=noopener>Ministry of Corporate Affairs · Indian accounting standards ↗</a></section><section>${extended()?explanation:method}</section>`}
+function profile(){return `<section><h2>Ruchit Bhalodiya</h2><p>Credit Risk Analyst · StressRadar</p>${table(['Workspace','Details'],[['Session started',start.toLocaleString('en-IN')],['Loan records',rows.length],['Data retention','Current tab only'],['Model',extended()?esc(rows[0].raw.modelversion):'Term loan simulation']])}</section>`}
 function show(n){
  current=n;calculate()
  $('nav').innerHTML=pages.map((p,i)=>`<button class="${n===i?'active':''}" onclick="show(${i})"><svg viewBox="0 0 24 24"><path d="${icons[i]}"/></svg>${p}</button>`).join('')

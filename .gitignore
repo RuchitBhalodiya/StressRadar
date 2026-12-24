@@ -4,3 +4,8 @@ public/csv.js
 public/*-LICENSE.txt
 .env*
 .vercel/
+
+upload/
+*.xlsx
+*.csv
+stressradar-site/
