@@ -18,6 +18,7 @@ section,dialog{background:var(--panel);border:1px solid var(--line);padding:24px
 @media(max-width:900px){aside{position:static;width:100%;padding:12px 16px;display:block}.logo{margin:0 0 10px}.profile{display:none}#nav{display:flex;overflow:auto;gap:14px}aside button{white-space:nowrap;font-size:13px;padding:9px 6px;width:auto}main{margin:0;padding:26px 4%}section{padding:16px}svg{margin-right:6px}}
 @media print{aside,button,input,select,.drop{display:none}main{margin:0;padding:0}body,section{background:white;color:black;--ink:black;--muted:#333;--mint:#075;--gold:#532}section{break-inside:avoid}.scroll{overflow:visible}td,th{font-size:10px;padding:4px}}
 .queues{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(165px,100%),1fr));gap:9px;margin:15px 0}.queues button{text-align:left;font-size:14px}.queues b{display:block;color:var(--mint);font-size:22px}.queues select{font-size:13px;width:100%}dialog details{padding:12px 0;border-bottom:1px solid var(--line)}dialog td{white-space:normal;overflow-wrap:anywhere}dialog{width:min(650px,96vw)}.big{font-size:clamp(19px,1.75vw,28px)}main{overflow-wrap:anywhere}#page>section .row{margin-bottom:8px}
+textarea{width:100%;background:var(--bg);color:var(--ink);padding:12px;border:1px solid var(--line);border-radius:8px;font:inherit}.queues label{display:grid;gap:6px;font-size:14px}.queues label>*{min-width:0;width:100%}.warn,#vaultMsg{color:var(--gold)}#vaultMsg:empty{display:none}.row+.row{margin-top:12px}#nav button{padding:11px 6px}.profile{margin-bottom:10px}.logo{margin-bottom:22px}#nav button.active{background:#4aded410;border-radius:8px}.queues button:hover{background:#51d8cf12}summary{margin:10px 0}dialog section{padding:16px}@media print{section{box-shadow:none}#page h1{font-size:28px}.grid{grid-template-columns:repeat(4,1fr)}.big{font-size:16px}.grid section{padding:8px}}
 </style>
 <body id="workspace"><aside><div class=logo><span style="color:#ffda83;font-size:27px">◈</span> StressRadar</div><div class=profile><div class=avatar>RB</div><div><b>Ruchit Bhalodiya</b><br><small>Credit Risk Analyst</small></div></div><nav id=nav></nav><button id=theme>☼　 Light mode</button><button onclick="location.reload()">↪　 Sign out</button></aside>
 <main><div id=page></div><footer>StressRadar · Educational simulation. Use synthetic data. Estimates require independent review and are unsuitable for regulatory submission.</footer></main>
@@ -36,23 +37,263 @@ function asDate(v){
  if(/^\d+(\.\d+)?$/.test(v)&&+v>0&&+v<100000)return new Date((Math.floor(+v)-25569)*86400000).toISOString().slice(0,10)
  return v
 }
+
+const rawColumns=columns.slice(0,34).concat('snapshotdate')
+const modelTag='StressRadar • experimental v1'
+function estimate(r){
+ const factors=[]
+ const add=(points,label)=>{if(points)factors.push([points,label])}
+ const d=r.dpd
+ add(d>90?55:d>60?38:d>30?24:d?10:0,'Repayment overdue')
+ add(r.dscr<1?16:r.dscr<1.25?7:0,'Low debt service cover')
+ add(r.bureauscore<600?14:r.bureauscore<680?7:0,'Low bureau score')
+ add(r.bureauscore3mchange<=-50?6:0,'Bureau score down ≥50')
+ add(Math.min(12,r.bouncecount6m*4),'Payment bounces')
+ add(r.limitutilizationpct>100?10:r.limitutilizationpct>=90?5:0,'High utilisation')
+ add(r.restructuredflag?6:0,'Restructuring')
+ add(r.crossbankdpdreported?10:0,'Cross-bank arrears')
+ add(r.leverageratio>3?5:0,'Leverage above 3')
+ add(r.currentratio<1?5:0,'Current ratio below 1')
+ const risk=Math.min(100,factors.reduce((s,a)=>s+a[0],0))
+ const npa=d>90, high=risk>=50, watch=risk>=25||d>30
+ const pd90=npa?1:Math.min(.95,.003*Math.exp(risk/15))
+ const pd=t=>npa?1:1-Math.pow(1-pd90,t/90)
+ const revolving=/overdraft|cash credit|card|revolving/i.test(r.producttype+' '+r.repaymentfrequency)
+ const ead=r.outstandingamount+(revolving?.5*Math.max(0,r.sanctionedamount-r.outstandingamount):0)
+ const lgd=1-(r.collateralsecured?.7:0)*Math.min(1,r.collateralvalue/ead)
+ const rate=npa?(r.collateralsecured?.15:.25):.004, floor=r.outstandingamount*rate
+ const ecl=ead*lgd*pd(watch?180:90)
+ return {risk,factors,ead,lgd,ecl,rec:Math.max(floor,ecl),pd,fields:{
+ iraccategory:npa?'Sub-Standard':'Standard',sma:npa?'NPA':d>60?'SMA2':d>30?'SMA1':'SMA0',eclstage:npa?'Stage 3':watch?'Stage 2':'Stage 1',
+ iracprovisionrate:rate,iracfloorprovision:floor,pd30d:pd(30),pd60d:pd(60),pd90d:pd(90),pd180d:pd(180),lgdestimate:lgd,ead,eclestimatedprovision:ecl,recommendedprovision:Math.max(floor,ecl),
+ behavioralrisk100:Math.min(100,Math.min(d,90)*.6+r.bouncecount6m*6+(r.limitutilizationpct>=90?10:0)),riskscore100:risk,
+ ewssignalcount90d:'Unavailable',ewsprimarysignal:factors[0]?.[1]||'None',ewsseverity:high?'High':watch?'Medium':risk?'Low':'None',npaalertflag:npa,outoforderflag:'Unavailable',smawatchflag:!npa&&d>30,ewsalertflag:watch,anyalertflag:watch,alertpriority:npa?'Critical':high?'High':watch?'Medium':'None',alertreason:factors.map(f=>f[1]).join(' · ')||'No flags',needsreview:watch,approvalstatus:watch?'Pending Review':'Not Required',overridereason:'',macroreporateatsanction:'Unavailable',modelversion:modelTag}}
+}
+function evaluateLoan(x){
+ const r=x.raw
+ x.alt=estimate(r)
+ x.issues=[]
+ const check=(ok,msg)=>{if(!ok)x.issues.push(msg)}
+ check(!x.conflict,'Conflicting customer ID')
+ check(r.pd30d<=r.pd60d&&r.pd60d<=r.pd90d&&r.pd90d<=r.pd180d,'PD decreases over time')
+ check(r.ead>=x.amt,'EAD below balance')
+ check((r.eclstage==='Stage 3')===x.npa,'Stage and classification disagree')
+ check(Math.abs(r.recommendedprovision-Math.max(x.provision,r.eclestimatedprovision))<=.02,'Recommendation differs from higher of floor and ECL')
+ check(Math.abs(r.eclestimatedprovision-r.lgdestimate*r.ead*(r.eclstage==='Stage 1'?r.pd90d:r.pd180d))<=.02,'Check ECL horizon')
+ check(r.sanctiondate<=r.disbursementdate&&r.disbursementdate<=r.maturitydate,'Check loan dates')
+ check(r.collateralsecured===(r.collateralvalue>0),'Check collateral')
+}
+const rules=`<details><summary>How the independent model works</summary><p>Experimental scoring for synthetic portfolios. DPD adds 10 / 24 / 38 / 55 points at 1 / 31 / 61 / 91 days. DSCR below 1.25 or 1 adds 7 or 16. Bureau scores below 680 or 600 add 7 or 14. A drop of 50 adds 6. Each bounce adds 4 up to 12. Utilisation ≥90% adds 5, above 100% adds 10. Restructuring adds 6, cross-bank arrears 10, leverage above 3 and current ratio below 1 add 5 each.</p><p>Score capped at 100. The 90-day PD proxy is 0.003 × exp(score / 15), capped at 95%, with constant hazard for other periods. DPD above 90 is treated as default, PD 100%. Score ≥25 or DPD above 30 triggers review and 180-day ECL. Otherwise ECL uses 90 days. EAD includes 50% of undrawn revolving limits. Recovery assumes 70% of covered exposure. Illustrative floor rates are 0.4% performing, 15% secured default and 25% unsecured default. No product-specific regulatory treatment, historical calibration or formal credit rating is implied.</p></details>`
+function insight(x){
+ const a=x.alt
+ const action=x.npa?'Check recovery progress and the latest security valuation.':x.issues.length?'Reconcile flagged fields before relying on the figures.':a.risk>=25||x.raw.needsreview?'Review payment history and obtain updated cash flows.':'Monitor the next scheduled payment.'
+ return `<section><h2>Analyst note</h2><p>${esc(x.name)} has ${money(x.amt)} outstanding and ${x.dpd} days past due. The experimental score is ${a.risk}/100. ${action}</p><p>${a.factors.map(([n,s])=>esc(s)+' +'+n).join(' · ')||'No risk factors triggered.'}</p>
+ ${x.issues.length?'<p class=warn>'+x.issues.map(esc).join(' · ')+'</p>':''}
+ ${table(['Metric',x.generated?'Scenario input':'Workbook','Independent'],[['90-day PD',pct(x.raw.pd90d),pct(a.pd(90))],['EAD',fmt(x.raw.ead),fmt(a.ead)],['LGD',pct(x.lgd),pct(a.lgd)],['Base ECL',fmt(x.raw.eclestimatedprovision),fmt(a.ecl)]])}
+ <button class=primary onclick="openReview(${rows.indexOf(x)})">Record follow-up</button></section>`
+}
+let segment='sector',segmentOrder='amt',prior=null,custom=null
+const segmentLabels={sector:'Sector',state:'State',branchcode:'Branch',relationshipmanagerid:'Relationship manager',producttype:'Product',vintage:'Sanction year'}
+function breakdown(){
+ const m=new Map()
+ for(const x of rows){
+ const k=segment==='vintage'?x.raw.sanctiondate.slice(0,4):x.raw[segment]
+ if(!m.has(k))m.set(k,{name:k,count:0,amt:0,bad:0,ecl:0,alerts:0})
+ const g=m.get(k);g.count++;g.amt+=x.amt;g.bad+=x.npa?x.amt:0;g.ecl+=x.ecl;g.alerts+=Number(x.raw.needsreview);g.ratio=g.bad/g.amt
+ }
+ return [...m.values()].sort((a,b)=>b[segmentOrder]-a[segmentOrder])
+}
+function analytics(){
+ const groups=breakdown(),total=sum(rows,'amt'),issues=rows.filter(x=>x.issues.length)
+ const hhi=groups.reduce((s,g)=>s+(100*g.amt/total)**2,0)
+ return `<div class=row><select aria-label="Group by" onchange="segment=this.value;show(6)">${Object.entries(segmentLabels).map(([k,v])=>`<option value="${k}" ${k===segment?'selected':''}>${v}</option>`).join('')}</select>
+ <select aria-label="Rank by" onchange="segmentOrder=this.value;show(6)">${Object.entries({amt:'Exposure',ratio:'NPA ratio',ecl:'Loss estimate',alerts:'Reviews'}).map(([k,v])=>`<option value="${k}" ${k===segmentOrder?'selected':''}>Rank by ${v}</option>`).join('')}</select>
+ <button onclick="save('Segments',[Object.keys(breakdown()[0]),...breakdown().map(g=>Object.values(g))])">↓ All groups</button></div>
+ ${cards([['Groups',groups.length],['Concentration · HHI',Math.round(hhi)],['Checks to review',issues.length],['Independent ECL',fmt(rows.reduce((s,x)=>s+x.alt.ecl,0))]])}
+ <section><h2>${segmentLabels[segment]} comparison</h2><p>HHI sums squared exposure shares on a 0–10,000 scale. Larger values indicate concentration. Showing up to 50 groups.</p>
+ ${table(['Group','Loans','Exposure','Share','Gross NPA','ECL','Review'],groups.slice(0,50).map(g=>[esc(g.name),g.count,fmt(g.amt),pct(g.amt/total),`<span style="padding:5px;background:rgba(231,119,63,${Math.min(.8,g.ratio*3)})">${pct(g.ratio)}</span>`,fmt(g.ecl),g.alerts]))}</section>
+ <section><h2>Independent model check</h2><p>Compare the experimental estimates with supplied values in each account. Generated portfolios use the same rules for both columns.</p>${rules}<p>${issues.length} accounts have inconsistent fields.</p><button onclick="queue='Data checks';show(1)">Inspect accounts</button></section>${comparison()}`
+}
+function comparison(){
+ let result=''
+ if(prior){
+ const old=new Map(prior.map(x=>[x.id,x])),pairs=rows.filter(x=>old.has(x.id)&&old.get(x.id).borrower===x.borrower)
+ const eligible=pairs.filter(x=>!old.get(x.id).npa),newBad=eligible.filter(x=>x.npa),cures=pairs.filter(x=>old.get(x.id).npa&&!x.npa)
+ const days=(Date.parse(rows[0].raw.snapshotdate)-Date.parse(prior[0].raw.snapshotdate))/86400000
+ const key='pd'+days+'d'
+ const bands=['SMA0','SMA1','SMA2','NPA'],band=x=>x.npa?'NPA':x.raw.sma
+ result=cards([['Matched accounts',pairs.length],['New defaults',newBad.length],['Cures',cures.length],['Unmatched current',rows.length-pairs.length]])+
+ `<p>${days} days between snapshots · ${prior.length-pairs.length} previous accounts unmatched. Matrix counts matched facilities from earlier rows to current columns.</p>${table(['From / To',...bands],bands.map(b=>[b,...bands.map(t=>pairs.filter(x=>band(old.get(x.id))===b&&band(x)===t).length)]))}
+ <p>${eligible.length&&[30,60,90,180].includes(days)?'Prior mean PD '+pct(eligible.reduce((s,x)=>s+old.get(x.id).raw[key],0)/eligible.length)+' · Observed NPA share '+pct(newBad.length/eligible.length)+' · Brier score '+(eligible.reduce((s,x)=>s+(old.get(x.id).raw[key]-Number(x.npa))**2,0)/eligible.length).toFixed(4)+' (lower is better). Only previously performing matches are included.':'Use snapshots exactly 30, 60, 90 or 180 days apart with matched performing loans for a forecast check.'}</p>`
+ }
+ return `<section><h2>Migration & forecast check</h2><p>Upload an earlier snapshot using the same account and customer IDs. The current portfolio stays in place.</p><input aria-label="Earlier snapshot" type=file accept=".xlsx,.csv" onchange="upload(this.files[0],true);this.value=''"><p class=warn id=error role=alert></p>${result}</section>`
+}
+
+
+function lab(){
+ const c=custom||{sector:'',factor:1.5,hair:20,draw:25,target:10}
+ const scope=x=>!c.sector||x.sector===c.sector
+ const total=sum(rows,'amt'),baseBad=sum(rows.filter(x=>x.npa),'amt')
+ const outcome=(x,f)=>{
+ const r=x.raw,hit=scope(x),m=hit?f:1
+ const ead=r.ead+(hit&&/card|revolving|overdraft|cash credit/i.test(r.producttype+' '+r.repaymentfrequency)?Math.max(0,r.sanctionedamount-r.ead)*c.draw/100:0)
+ const lgd=hit&&r.collateralsecured?1-(1-x.lgd)*(1-c.hair/100):x.lgd
+ const ecl=hit?ead*lgd*Math.min(1,(r.eclstage==='Stage 1'?r.pd90d:r.pd180d)*m):r.eclestimatedprovision
+ return {loss:ecl,provision:hit?Math.max(ecl,x.provision):r.recommendedprovision,add:x.npa?0:Math.min(1,r['pd'+horizon+'d']*m)*x.amt}
+ }
+ let result=''
+ if(custom){
+ const sim=rows.map(x=>outcome(x,c.factor))
+ const ratio=f=>(baseBad+rows.reduce((s,x)=>s+outcome(x,f).add,0))/total
+ let lo=1,hi=20
+ for(let i=0;i<24;i++){const m=(lo+hi)/2;if(ratio(m)>=c.target/100)hi=m;else lo=m}
+ const rev=ratio(1)>=c.target/100?'Already reached at 1×':ratio(20)<c.target/100?'Not reached by 20×':hi.toFixed(3)+'× PD'
+ result=`<section><h2>${esc(c.sector||'All sectors')} · ${horizon} days</h2><p>${rows.filter(scope).length} affected loans · ${c.factor}× PD · ${c.hair}% reduction in secured recovery · ${c.draw}% additional draw</p>
+ ${table(['Metric','Original','Custom'],[['Projected NPA',pct(ratio(1)),pct(ratio(c.factor))],['ECL',fmt(rows.reduce((s,x)=>s+x.raw.eclestimatedprovision,0)),fmt(sum(sim,'loss'))],['Recommended',fmt(rows.reduce((s,x)=>s+x.raw.recommendedprovision,0)),fmt(sum(sim,'provision'))]])}
+ <h3>Reverse stress test</h3><p>PD multiplier needed to reach ${c.target}% projected gross NPA in the portfolio under this sector scope</p><b>${rev}</b><p>Only PD affects projected NPA. Recovery and additional draws affect losses. The draw applies to unused revolving limits above EAD.</p></section>`
+ }
+ return `<section><h2>Custom scenario</h2><p>Run a separate sensitivity test against the original portfolio. The dashboard scenario stays unchanged.</p>
+ <form onsubmit="event.preventDefault();custom={sector:this.scope.value,factor:+this.factor.value,hair:+this.hair.value,draw:+this.draw.value,target:+this.targetRatio.value};show(7)">
+ <div class=queues><label>Sector<select name=scope><option value="">All sectors</option>${group('sector').map(([k])=>`<option ${c.sector===k?'selected':''}>${esc(k)}</option>`).join('')}</select></label>
+ ${[['factor','PD multiplier',20],['hair','Recovery cut (%)',100],['draw','Additional draw (%)',100],['targetRatio','Target NPA (%)',100]].map(([k,t,max])=>`<label>${t}<input type=number name="${k}" min=0 max="${max}" step=any value="${c[k]??c.target}" required></label>`).join('')}</div>
+ <button class=primary>Run stress test</button></form></section>${result}`
+}
+let historyLog=[],dirty=false
+const latest=id=>historyLog.findLast(e=>e.id===id)
+function openReview(i){
+ const x=rows[i],e=latest(x.id),d=$('detail')
+ d.innerHTML=`<div class=row><h2>${esc(x.id)} · Follow-up</h2><button onclick="document.getElementById('detail').close()">Close</button></div><p>${esc(x.name)} · ${x.dpd} days overdue · ${fmt(x.amt)}</p>
+ <form onsubmit="event.preventDefault();recordReview(${i},this)">
+ <div class=queues><label>Assigned to<input required name=owner maxlength=60 value="${esc(e?.owner||x.raw.relationshipmanagerid)}"></label>
+ <label>Next review<input type=date name=due required value="${esc(e?.due||'')}"></label>
+ <label>Status<select name=progress>${['Open','Contact planned','Monitoring','Escalated','Closed'].map(k=>`<option ${e?.status===k?'selected':''}>${k}</option>`).join('')}</select></label></div>
+ <label>Action note<textarea required maxlength=1000 name=memo rows=4 placeholder="Record your next step. Omit personal identifiers."></textarea></label>
+ <button class=primary>Save in this tab</button></form><p>Use Review desk to back up changes before leaving.</p>
+ ${historyLog.filter(a=>a.id===x.id).reverse().map(a=>`<section><b>${esc(a.status)} · ${esc(a.owner)}</b><p>${esc(a.note)}</p><small>${esc(a.time)} · Due ${esc(a.due)}</small></section>`).join('')}`
+ if(!d.open)d.showModal()
+}
+function recordReview(i,f){
+ if(!f.memo.value.trim()||!f.owner.value.trim())return
+ historyLog.push({id:rows[i].id,owner:f.owner.value.trim(),due:f.due.value,status:f.progress.value,note:f.memo.value.trim(),time:new Date().toISOString()})
+ dirty=true;$('detail').close();show(8)
+}
+const encoder=new TextEncoder()
+async function vaultKey(password,salt){
+ const input=await crypto.subtle.importKey('raw',encoder.encode(password),'PBKDF2',false,['deriveKey'])
+ return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:600000,hash:'SHA-256'},input,{name:'AES-GCM',length:256},false,['encrypt','decrypt'])
+}
+async function fingerprint(){
+ const ids=rows.map(x=>[x.id,x.borrower,x.name,x.amt,x.raw.snapshotdate]).sort((a,b)=>a[0]<b[0]?-1:1)
+ return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(JSON.stringify(ids))))).join('-')
+}
+async function protect(password){
+ const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12))
+ const payload=encoder.encode(JSON.stringify({portfolio:await fingerprint(),log:historyLog}))
+ const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},await vaultKey(password,salt),payload)
+ return new Blob([salt,iv,cipher])
+}
+async function recover(password,bytes){
+ const u=new Uint8Array(bytes)
+ const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:u.slice(16,28)},await vaultKey(password,u.slice(0,16)),u.slice(28))
+ const data=JSON.parse(new TextDecoder().decode(plain))
+ const ids=new Set(rows.map(x=>x.id))
+ if(data.portfolio!==await fingerprint()||!Array.isArray(data.log)||!data.log.every(e=>ids.has(e.id)&&['status','owner','due','note','time'].every(k=>typeof e[k]==='string')))throw Error()
+ return data.log
+}
+async function backup(restore){
+ const msg=$('vaultMsg'),p=$('pass').value,file=$('restore').files[0],original=rows,events=historyLog.length
+ if(p.length<12){msg.textContent='Use a passphrase of at least 12 characters.';return}
+ if(restore&&(!file||file.size>50e6)){msg.textContent='Choose a backup up to 50 MB.';return}
+ $('pass').value='';msg.textContent='Processing…'
+ try{
+ if(restore){
+ const saved=await recover(p,await file.arrayBuffer())
+ if(rows!==original||historyLog.length!==events)return
+ const seen=new Set(historyLog.map(e=>JSON.stringify(e)))
+ historyLog=historyLog.concat(saved.filter(e=>!seen.has(JSON.stringify(e)))).sort((a,b)=>a.time.localeCompare(b.time))
+ show(8);$('vaultMsg').textContent='Review history merged.'
+ }else{
+ const blob=await protect(p)
+ if(original!==rows||events!==historyLog.length)return
+ let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='StressRadar-reviews.srv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+ dirty=false;msg.textContent='Backup requested. Check your downloads before leaving.'
+ }
+ }catch{msg.textContent='Check the passphrase, backup file and matching portfolio. Use a browser with Web Crypto.'}
+}
+function reviewDesk(){
+ const byID=new Map(historyLog.map(e=>[e.id,e]))
+ const active=rows.map((x,i)=>({x,i,e:byID.get(x.id)})).filter(o=>o.e||o.x.raw.needsreview||o.x.npa||o.x.issues.length)
+ const now=new Date().toLocaleDateString('sv-SE')
+ const overdue=o=>o.e&&o.e.status!=='Closed'&&o.e.due<now
+ active.sort((a,b)=>Number(!!overdue(b))-Number(!!overdue(a))||b.x.alt.ecl-a.x.alt.ecl)
+ reviewItems=active
+ return cards([['Queue',active.length],['Unassigned',active.filter(o=>!o.e).length],['Past due',active.filter(overdue).length],['History entries',historyLog.length]])+`<section><h2>Follow-ups</h2><p>Includes review flags, NPAs, data checks and saved actions. Past-due tasks appear first, then higher independent ECL.</p><div class=row><input type=search id=caseQ aria-label="Find case" placeholder="Account, borrower or owner" oninput="renderCases(0)"><select id=caseStatus onchange="renderCases(0)" aria-label="Status"><option>All</option><option>Unassigned</option><option>Open</option><option>Contact planned</option><option>Monitoring</option><option>Escalated</option><option>Closed</option></select></div><div id=caseRows></div></section>
+ <section><h2>Encrypted review backup</h2><p>${dirty?'You have unsaved changes. ':''}Notes stay in this tab. Download a backup before refreshing. To restore, upload the matching portfolio, select the backup and enter the same passphrase. Lost passphrases cannot be recovered.</p>
+ <div class=row><input type=password id=pass autocomplete=new-password aria-label="Backup passphrase" placeholder="12+ character passphrase"><button onclick="backup(false)">Download backup</button></div><div class=row><input type=file id=restore accept=".srv" aria-label="Select encrypted backup"><button onclick="backup(true)">Restore & merge</button></div><p id=vaultMsg role=status></p></section>`
+}
+let reviewItems=[]
+function renderCases(n){
+ const q=$('caseQ').value.toLowerCase(),status=$('caseStatus').value
+ const a=reviewItems.filter(({x,e})=>(status==='All'||status===(e?.status||'Unassigned'))&&[x.name,x.id,e?.owner||''].some(v=>v.toLowerCase().includes(q)))
+ $('caseRows').innerHTML=table(['Account','Borrower','Score','Owner','Status','Due'],a.slice(n,n+25).map(({x,i,e})=>[`<button class=link onclick="openReview(${i})">${esc(x.id)}</button>`,esc(x.name),x.alt.risk,esc(e?.owner||'—'),esc(e?.status||'Unassigned'),esc(e?.due||'—')]))+`<div class=row><button ${n?'':'disabled'} onclick="renderCases(${n-25})">Previous</button>${a.length} matches<button ${n+25>=a.length?'disabled':''} onclick="renderCases(${n+25})">Next</button></div>`
+}
+
+
+function board(){
+ const total=sum(rows,'amt'),bad=sum(rows.filter(x=>x.npa),'amt'),future=sum(rows,'flow'),top=group('sector').slice(0,5)
+ return `<div class=row><h2>Portfolio review · ${esc(rows[0].raw.snapshotdate)}</h2><button class=primary onclick="print()">Print / PDF</button></div>
+ <p>${rows[0].generated?'Experimental estimates':'Workbook inputs'} · ${stress}× PD · ${horizon} days</p>
+ ${cards([['Outstanding',fmt(total)],['Current NPA',pct(bad/total)],['Projected NPA',pct((bad+future)/total)],['Recommended provision',fmt(sum(rows,'rec'))]])}
+ <section><h2>Management summary</h2><p>${rows.length} loans include ${rows.filter(x=>x.npa).length} non-performing ${rows.filter(x=>x.npa).length===1?"account":"accounts"} totalling ${fmt(bad)}. Probability-weighted additions are ${fmt(future)} over ${horizon} days, assuming constant balances and no cures.</p><p>${esc(top[0][0])} represents ${pct(sum(top[0][1],'amt')/total)} of exposure. ${rows.filter(x=>x.raw.needsreview).length} loans require review and ${rows.filter(x=>x.issues.length).length} have data exceptions. Reconcile exceptions before using the estimates.</p>
+ ${table(['Largest sectors','Exposure','NPA','ECL'],top.map(([k,a])=>[esc(k),fmt(sum(a,'amt')),fmt(sum(a.filter(x=>x.npa),'amt')),fmt(sum(a,'ecl'))]))}</section>
+ <section><h2>Priority review</h2>${table(['Account','DPD','Risk /100','Independent ECL'],[...rows].filter(x=>x.raw.needsreview||x.npa).sort((a,b)=>b.alt.ecl-a.alt.ecl).slice(0,5).map(x=>[esc(x.id),x.dpd,x.alt.risk,fmt(x.alt.ecl)]))}<p>Risk scores and independent losses are uncalibrated simulations. No regulatory or credit decisions should rely on this report.</p></section>`
+}
+function checkZip(bytes){
+ const view=new DataView(bytes)
+ let end=view.byteLength-22
+ for(;end>=Math.max(0,view.byteLength-65557);end--)if(view.getUint32(end,true)===0x06054b50)break
+ if(end<Math.max(0,view.byteLength-65557)||view.getUint32(0,true)!==0x04034b50)throw Error('Invalid Excel archive.')
+ let pos=view.getUint32(end+16,true),size=0
+ const count=view.getUint16(end+10,true)
+ if(count>1000)throw Error('Too many workbook parts.')
+ for(let i=0;i<count;i++){
+ if(pos+46>end||view.getUint32(pos,true)!==0x02014b50)throw Error('Invalid workbook directory.')
+ size+=view.getUint32(pos+24,true)
+ if(size>64000000)throw Error('Workbook exceeds 64 MB expanded.')
+ pos+=46+view.getUint16(pos+28,true)+view.getUint16(pos+30,true)+view.getUint16(pos+32,true)
+ }
+}
+function resetPortfolio(){
+ if(dirty&&!confirm('Leave without backing up your review notes?'))return false
+ historyLog=[];reviewItems=[];dirty=false;prior=null;custom=null;rows=[];source='';matches=[];queue='';horizon=90;stress=1
+ $('detail').innerHTML=''
+ return true
+}
+if(typeof window.addEventListener==='function')window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=true}})
+
+
 function parse(data){
  const names=data[0]?.map(norm)||[]
- if(!names.some(k=>['pd90d','iracfloorprovision','eclstage','recommendedprovision','iraccategory','ewsprimarysignal'].includes(k))){
+ if(names.length>100)throw Error('Use up to 100 columns.')
+ const rawMode=rawColumns.every(k=>names.includes(k))&&!data.slice(1).some(row=>columns.slice(34,62).some(k=>String(row[names.indexOf(k)]??'').trim()))
+ if(!rawMode&&names.includes('snapshotdate')&&names.includes('dscr')&&!names.includes('iraccategory'))throw Error('Check raw inputs. Missing fields: '+rawColumns.filter(k=>!names.includes(k)).join(', '))
+ if(!rawMode&&!names.some(k=>['pd90d','iracfloorprovision','eclstage','recommendedprovision','iraccategory','ewsprimarysignal'].includes(k))){
  const alias={accountid:'account_id',customername:'customer_name',customerid:'borrower_id',dpd:'dpd_days'}
  return simpleParse([names.map(k=>alias[k]||fields.find(f=>norm(f)===k)||k),...data.slice(1)])
  }
  if(data.length<2||data.length>10001)throw Error('Provide 1 to 10,000 rows.')
  if(new Set(names).size!==names.length)throw Error('Duplicate headers found.')
  const mapping=columns.map(k=>names.indexOf(k))
- const missing=columns.slice(0,65).filter((k,i)=>mapping[i]<0)
+ const missing=columns.slice(0,rawMode?34:65).filter((k,i)=>mapping[i]<0)
  if(missing.length)throw Error('Missing model columns: '+missing.join(', ')+'. Use the 68-column template.')
  const seen=new Set(),customers=new Map(),conflicts=new Set()
  const result=data.slice(1).map((row,j)=>{
  const r={},fail=k=>{throw Error('Row '+(j+2)+' — check '+k)}
  columns.forEach((k,i)=>{
+ if(rawMode&&i>=34&&i!==64){r[k]='';return}
  let v=String(row[mapping[i]]??'').trim()
  if(!v&&i<65&&i!==61)fail(k)
+ if(v==='Unavailable'&&[49,53,62].includes(i)){r[k]=v;return}
  if(flags.includes(i)){
  if(!/^(true|false|1|0|yes|no)$/i.test(v))fail(k)
  v=/^(true|1|yes)$/i.test(v)
@@ -67,15 +308,23 @@ function parse(data){
  }
  r[k]=v
  })
+ for(const idx of dates){
+ const date=r[columns[idx]]
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date)fail(columns[idx]+' (use an Excel date or YYYY-MM-DD)')
+ }
+ if(r.bureauscore<300||r.bureauscore>900||r.dpd>50000||r.limitutilizationpct<0||r.collaterallastvaluationdaysago<0)fail('bureau score, utilisation, valuation age or DPD')
+ if(rawMode)Object.assign(r,estimate(r).fields)
+ if(!['SMA0','SMA1','SMA2','NPA'].includes(r.sma))fail('sma')
  if(seen.has(r.accountid))fail('duplicate account ID');seen.add(r.accountid)
  if(customers.has(r.customerid)&&customers.get(r.customerid)!==r.customername)conflicts.add(r.customerid)
  customers.set(r.customerid,r.customername)
  if(!['Standard','Sub-Standard','Doubtful 1','Doubtful 2','Doubtful 3','Loss'].includes(r.iraccategory))fail('iraccategory')
  if(!['Stage 1','Stage 2','Stage 3'].includes(r.eclstage))fail('eclstage')
  const npa=r.iraccategory!=='Standard'
- return {raw:r,id:r.accountid,name:r.customername,borrower:r.customerid,sector:r.sector,product:r.producttype,amt:r.outstandingamount,dpd:r.dpd,npa,band:npa?r.iraccategory:r.sma,stage:r.eclstage,provision:r.iracfloorprovision,lgd:r.lgdestimate}
+ return {raw:r,generated:rawMode,id:r.accountid,name:r.customername,borrower:r.customerid,sector:r.sector,product:r.producttype,amt:r.outstandingamount,dpd:r.dpd,npa,band:npa?r.iraccategory:r.sma,stage:r.eclstage,provision:r.iracfloorprovision,lgd:r.lgdestimate}
  })
- for(const x of result){x.conflict=conflicts.has(x.borrower);x.reportID=x.conflict?x.borrower+" / "+x.id:x.borrower}
+ if(new Set(result.map(x=>x.raw.snapshotdate)).size>1)throw Error('Use a single snapshot date per file. Compare periods under Portfolio insights.')
+ for(const x of result){x.conflict=conflicts.has(x.borrower);x.reportID=x.conflict?x.borrower+" / "+x.id:x.borrower;evaluateLoan(x)}
  return result
 }
 function calculate(){
@@ -89,9 +338,9 @@ function calculate(){
  x.rec=stress===1?r.recommendedprovision:Math.max(x.provision,x.ecl)
  }
 }
-function modelControls(){return `<div class=row>${scenario()}<label>Forecast &nbsp;<select onchange="horizon=+this.value;show(current)">${[30,60,90,180].map(t=>`<option value="${t}" ${horizon===t?'selected':''}>${t} days</option>`).join('')}</select></label><button onclick="rows=[];source='';show(0)">Change file</button></div>`}
-const explanation=`<details><summary>Calculation guide</summary><p>IRAC determines NPA status. NPA alerts, SMA watch flags and review status are separate workbook fields. Current gross NPA is non-standard outstanding divided by total outstanding.</p><p>Forecast additions use each standard balance multiplied by its selected probability of default (PD). The estimate assumes no recoveries or changes in balances. Stress multiplies the selected PD up to 100%. It leaves supplied classifications and alerts unchanged.</p><p>Base provisions come directly from the workbook. For stress scenarios, estimated credit loss (ECL) uses exposure at default × loss given default × stressed PD, using 90 days for Stage 1 and 180 days for Stages 2–3, matching this workbook. The scenario recommendation is the higher of ECL and the IRAC floor per loan. The forecast horizon changes the outlook only.</p></details>`
-const queues={'Needs review':x=>x.raw.needsreview,'Any alert':x=>x.raw.anyalertflag,'NPA alert':x=>x.raw.npaalertflag,'Out of order':x=>x.raw.outoforderflag,'SMA watch':x=>x.raw.smawatchflag,'EWS alert':x=>x.raw.ewsalertflag,'High severity':x=>x.raw.ewsseverity==='High','ID conflict':x=>x.conflict,'NPA':x=>x.npa,'DSCR below 1':x=>x.raw.dscr<1,'Restructured':x=>x.raw.restructuredflag,'Cross-bank DPD':x=>x.raw.crossbankdpdreported,'Over limit':x=>x.raw.limitutilizationpct>100}
+function modelControls(){return `<div class=row>${scenario()}<label>Forecast &nbsp;<select onchange="horizon=+this.value;show(current)">${[30,60,90,180].map(t=>`<option value="${t}" ${horizon===t?'selected':''}>${t} days</option>`).join('')}</select></label><button onclick="if(resetPortfolio())show(0)">Change file</button></div>`}
+const explanation=`<details><summary>Calculation guide</summary><p>For raw inputs, the experimental model supplies the classification and base values. In a full workbook, IRAC determines NPA status. NPA alerts, SMA watch flags and review status are separate workbook fields. Current gross NPA is non-standard outstanding divided by total outstanding.</p><p>Forecast additions use each standard balance multiplied by its selected probability of default (PD). The estimate assumes no recoveries or changes in balances. Stress multiplies the selected PD up to 100%. It leaves supplied classifications and alerts unchanged.</p><p>Base provisions come directly from the workbook. For stress scenarios, estimated credit loss (ECL) uses exposure at default × loss given default × stressed PD, using 90 days for Stage 1 and 180 days for Stages 2–3, matching this workbook. The scenario recommendation is the higher of ECL and the IRAC floor per loan. The forecast horizon changes the outlook only.</p></details>`
+const queues={'Data checks':x=>x.issues.length>0,'Needs review':x=>x.raw.needsreview,'Any alert':x=>x.raw.anyalertflag,'NPA alert':x=>x.raw.npaalertflag,'Out of order':x=>x.raw.outoforderflag===true,'SMA watch':x=>x.raw.smawatchflag,'EWS alert':x=>x.raw.ewsalertflag,'High severity':x=>x.raw.ewsseverity==='High','ID conflict':x=>x.conflict,'NPA':x=>x.npa,'DSCR below 1':x=>x.raw.dscr<1,'Restructured':x=>x.raw.restructuredflag,'Cross-bank DPD':x=>x.raw.crossbankdpdreported,'Over limit':x=>x.raw.limitutilizationpct>100}
 function modelDashboard(){
  const total=sum(rows,'amt'),bad=rows.filter(x=>x.npa),npa=sum(bad,'amt'),flow=sum(rows,'flow')
  const ids=new Set(rows.filter(x=>x.conflict).map(x=>x.borrower))
@@ -133,13 +382,13 @@ function inspectModel(x){
  function value(i){
  const v=r[columns[i]]
  if(i>=65)return v&&v!=='NA'&&v!=='MASKED'?'••••'+esc(v.slice(-4)):'—'
- return amounts.includes(i)?money(v):rates.includes(i)?pct(v):flags.includes(i)?v?'Yes':'No':esc(v||v===0?v:'—')
+ return amounts.includes(i)?money(v):rates.includes(i)?pct(v):flags.includes(i)?v==='Unavailable'?'Unavailable':v?'Yes':'No':esc(v||v===0?v:'—')
  }
  $('detail').innerHTML=`<div class=row><h2>${esc(x.name)}</h2><button onclick="document.getElementById('detail').close()">Close</button></div><p>${esc(x.id)} · ${esc(r.iraccategory)} · ${esc(r.eclstage)}</p>
  <b>${esc(r.alertpriority)} · ${esc(r.approvalstatus)}</b><p>${esc(r.alertreason)} · ${esc(r.ewsprimarysignal)}</p>
  ${x.conflict?'<p>Customer ID also belongs to a different name in this file.</p>':''}
  ${cards([[horizon+'d PD · '+stress+'×',pct(x.pd)],['Recommended · '+stress+'×',fmt(x.rec)]])}
- <h3>Workbook values</h3>${[['Risk & early warnings',47,62],['Classification & provisions',34,47],['Financials & repayment',23,34],['Collateral & restructuring',17,23],['Loan terms',9,17],['Customer & branch',0,9],['Model & identifiers',62,68]].map(([label,a,b])=>`<details ${a===47?'open':''}><summary>${label}</summary>${table(['Field','Value'],titles.slice(a,b).map((t,i)=>[t,value(a+i)]))}</details>`).join('')}`
+ ${insight(x)}<h3>${x.generated?'Inputs and estimates':'Workbook values'}</h3>${[['Risk & early warnings',47,62],['Classification & provisions',34,47],['Financials & repayment',23,34],['Collateral & restructuring',17,23],['Loan terms',9,17],['Customer & branch',0,9],['Model & identifiers',62,68]].map(([label,a,b])=>`<details ${a===47?'open':''}><summary>${label}</summary>${table(['Field','Value'],titles.slice(a,b).map((t,i)=>[t,value(a+i)]))}</details>`).join('')}`
  $('detail').showModal();$('detail').scrollTop=0
 }
 function modelProvisions(){
@@ -148,7 +397,7 @@ function modelProvisions(){
 function exportModel(list,excel){
  if(!list.length)return
  const keys=columns.slice(0,65)
- save('risk-register',[keys.concat(['id_conflict','stress_multiplier','horizon_days','scenario_pd','projected_addition','scenario_ecl','scenario_recommended']),...list.map(x=>keys.map(k=>x.raw[k]).concat([x.conflict,stress,horizon,x.pd,x.flow,x.ecl,x.rec]))],excel)
+ save('risk-register',[keys.concat(['independent_score','independent_pd90','independent_lgd','independent_ead','independent_ecl','independent_provision','data_checks','id_conflict','stress_multiplier','horizon_days','scenario_pd','projected_addition','scenario_ecl','scenario_recommended']),...list.map(x=>keys.map(k=>x.raw[k]).concat([x.alt.risk,x.alt.pd(90),x.alt.lgd,x.alt.ead,x.alt.ecl,x.alt.rec,x.issues.join(" | "),x.conflict,stress,horizon,x.pd,x.flow,x.ecl,x.rec]))],excel)
 }
 
 
@@ -193,14 +442,19 @@ function simpleParse(data){
  return list
 }
 function simpleCalculate(){for(let x of rows){x.pd=Math.min(1,x.base*stress);x.ecl=x.pd*x.amt*x.lgd;x.flow=x.npa?0:x.amt*x.pd}}
-function load(data,name){let result=parse(data);rows=result;horizon=90;queue="";source=name;stress=1;show(0)}
-async function upload(file){
+function load(data,name){let result=parse(data);if(!resetPortfolio())return;rows=result;horizon=90;queue="";source=name;stress=1;show(0)}
+let importVersion=0
+async function upload(file,compare=false){
  if(!file)return
+ const version=++importVersion,original=rows
+ if($('error'))$('error').textContent='Checking workbook…'
  try{
  if(file.size>8e6)throw Error('File exceeds 8 MB.')
  let data=[]
  if(/\.xlsx$/i.test(file.name)){
- let book=new ExcelJS.Workbook();await book.xlsx.load(await file.arrayBuffer())
+ const buffer=await file.arrayBuffer(),bytes=ArrayBuffer.isView(buffer)?buffer.buffer.slice(buffer.byteOffset,buffer.byteOffset+buffer.byteLength):buffer
+ checkZip(bytes)
+ let book=new ExcelJS.Workbook();await book.xlsx.load(bytes)
  let sheet=book.worksheets[0];if(!sheet||sheet.rowCount>10001||sheet.columnCount>100)throw Error('Check first worksheet dimensions.')
  sheet.eachRow(r=>{let a=[];r.eachCell((cell,j)=>{if(cell.formula)throw Error('Paste values instead of formulas.');a[j-1]=cell.value instanceof Date?cell.value.toISOString().slice(0,10):cell.text});data.push(a)})
  }else if(/\.csv$/i.test(file.name)){
@@ -208,8 +462,13 @@ async function upload(file){
  if(result.errors.length)throw Error('Check CSV quotes and commas.')
  data=result.data
  }else throw Error('Choose an XLSX or CSV file.')
- load(data,file.name)
- }catch(e){if($('error'))$('error').textContent=e.message}
+ if(version!==importVersion||original!==rows)return
+ if(compare){
+ const other=parse(data)
+ if(!other[0].raw||other[0].raw.snapshotdate>=rows[0].raw.snapshotdate)throw Error('Choose a model or raw file with an earlier snapshot date.')
+ prior=other;show(6)
+ }else load(data,file.name)
+ }catch(e){if(version===importVersion&&$('error'))$('error').textContent=e.message}
 }
 async function save(name,data,excel=false){
  let blob
@@ -227,7 +486,8 @@ function chooser(){return `<section>
 <div class=row><button class=gold onclick="save('Template',[columns],true)">↓ Excel template</button><button class=gold onclick="save('Template',[columns])">↓ CSV template</button></div></div>
 <label class=drop><span class=up>↥</span><b>Drop your .xlsx or .csv file here, or click to browse</b><small>First worksheet · Up to 10,000 loans · 8 MB maximum</small><input type=file accept=".xlsx,.csv" onchange="upload(this.files[0]);this.value=''"></label>
 <div role=alert id=error></div>
-<h3>Using the template</h3><p>The blank template matches the 68 headings in npadatasheet.xlsx. Keep the header row and enter one loan per row starting in row 2. If your file already uses these headings, upload it directly.</p>
+<div class=row><h3>Starting with raw data?</h3><button onclick="save('Raw-inputs',[rawColumns],true)">↓ Raw inputs · 35 columns</button></div>
+ <p>Use the first 34 fields plus snapshotdate to generate experimental scores, default probabilities and loss estimates. Use Excel dates or YYYY-MM-DD. The model is for synthetic data only.</p>${rules}<h3>Using the 68-column template</h3><p>The blank template matches the 68 headings in npadatasheet.xlsx. Keep the header row and enter one loan per row starting in row 2. If your file already uses these headings, upload it directly.</p>
 <small>Use rupees for amounts and decimal values for PD and LGD. PAN, LEI and CIN are optional. Reloading clears your portfolio.</small>
 <details style="margin-top:16px"><summary>View all 68 headings in order</summary>${table(['Column','Heading','Description'],columns.map((k,i)=>[i+1,k,titles[i]]))}</details></section>`}
 const scenario=()=>`<label>Scenario &nbsp; <select onchange="stress=+this.value;show(current)">${[[.75,'Upside · 0.75×'],[1,'Base · 1×'],[1.5,'Stress · 1.5×'],[2,'Severe · 2×']].map(([n,t])=>`<option value="${n}" ${stress===n?'selected':''}>${t}</option>`).join('')}</select></label>`
@@ -238,7 +498,7 @@ const method=`<details><summary>How the estimates work</summary><p>This ordinary
 function dashboard(){if(extended())return modelDashboard();
  if(!rows.length)return chooser()
  let total=sum(rows,'amt'),bad=sum(rows.filter(x=>x.npa),'amt'),flow=sum(rows,'flow')
- return `<div class=row>${scenario()}<button onclick="rows=[];source='';show(0)">Clear portfolio</button></div>${cards([['Outstanding',fmt(total)],['Gross NPA',pct(bad/total)],['12-month projected NPA',pct((bad+flow)/total)],['Expected loss',fmt(sum(rows,'ecl'))]])}
+ return `<div class=row>${scenario()}<button onclick="if(resetPortfolio())show(0)">Clear portfolio</button></div>${cards([['Outstanding',fmt(total)],['Gross NPA',pct(bad/total)],['12-month projected NPA',pct((bad+flow)/total)],['Expected loss',fmt(sum(rows,'ecl'))]])}
  <section><div class=row><h2>12-month NPA outlook</h2><button onclick="show(1)">Review accounts →</button></div><p>At ${stress}× default risk, an estimated <b>${fmt(flow)}</b> could move into NPA, bringing the total from ${fmt(bad)} to ${fmt(bad+flow)}.</p><div class=track style="height:18px;display:flex"><i style="width:${pct(bad/total)}"></i><i style="background:var(--gold);width:${pct(flow/total)}"></i></div><small>● Existing NPA &nbsp; <span style="color:var(--gold)">● Projected additions</span></small></section>
  <div class=grid><section><h2>Asset quality</h2><p>Outstanding by grade</p>${bars('band')}</section><section><h2>Sector exposure</h2><p>Largest sectors by balance</p>${bars('sector')}</section></div><section>${extended()?explanation:method}</section><details><summary>Replace portfolio or get templates</summary>${chooser()}</details>`
 }
@@ -260,15 +520,20 @@ function report(kind){if(extended()&&kind!=='large')return exportModel(rows,kind
  save(kind+'-review',data,kind==='excel')
 }
 const large=()=>group(extended()?'reportID':'borrower').filter(([,a])=>sum(a,'amt')>=threshold*1e7)
-function reports(){return `<section><h2>Account risk register</h2><p>Model reports exclude PAN, LEI and CIN. Balances, grades, warnings and estimates at ${stress}× default risk.</p><div class=row><button onclick="report('excel')">↓ Excel workbook</button><button onclick="report('csv')">↓ CSV file</button><button onclick="show(0);print()">Print summary / PDF</button></div></section>
+function reports(){return `<section><h2>Account risk register</h2><p>Model reports exclude PAN, LEI and CIN. Balances, grades, warnings and estimates at ${stress}× default risk.</p><div class=row><button onclick="report('excel')">↓ Excel workbook</button><button onclick="report('csv')">↓ CSV file</button><button onclick="show(extended()?9:0);print()">Print summary / PDF</button></div></section>
 <section><h2>Large exposure review</h2><p>CRILC-style internal screening by borrower ID. This extract uses outstanding balances only and cannot be filed with RBI.</p><label>Minimum ₹ crore &nbsp;<input style="width:100px" type=number min=0 step=any value="${threshold}" onchange="if(this.value&&this.validity.valid){threshold=+this.value;show(3)}else this.value=threshold"></label><p>${large().length} qualifying borrowers</p><button onclick="report('large')" ${large().length?'':'disabled'}>↓ Borrower CSV</button></section>`}
 function sources(){return `<section><h2>Reserve Bank of India</h2><p>Read the commercial bank directions, particularly paragraphs 42–44 and 85–91. Review the applicable version and amendments before use.</p><a target=_blank rel=noopener href="https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=13146">Income recognition, asset classification and provisioning ↗</a></section><section><h2>Further reading</h2><p><a href="https://www.rbi.org.in/" target=_blank rel=noopener>RBI publications and notifications ↗</a></p><a href="https://www.mca.gov.in/" target=_blank rel=noopener>Ministry of Corporate Affairs · Indian accounting standards ↗</a></section><section>${extended()?explanation:method}</section>`}
-function profile(){return `<section><h2>Ruchit Bhalodiya</h2><p>Credit Risk Analyst · StressRadar</p>${table(['Workspace','Details'],[['Session started',start.toLocaleString('en-IN')],['Loan records',rows.length],['Data retention','Current tab only'],['Model',extended()?esc(rows[0].raw.modelversion):'Term loan simulation']])}</section>`}
+function profile(){return `<section><h2>Ruchit Bhalodiya</h2><p>Credit Risk Analyst · StressRadar</p>${table(['Workspace','Details'],[['Session started',start.toLocaleString('en-IN')],['Loan records',rows.length],['Data retention','Current tab only'],['Model',!rows.length?'No portfolio':extended()?esc(rows[0].raw.modelversion):'Term loan simulation']])}</section>`}
+pages.push('Portfolio insights','Stress lab','Review desk','Board report')
+labels.push('Concentration & migration','Sensitivity analysis','Case management','Management reporting')
+icons.push('M3 20H21M5 16V9M12 16V3M19 16V6','M2 12H6L10 3L14 21L18 12H22','M4 4H20V20H4ZM8 12L11 15L16 9','M3 4H21V20H3ZM7 9H17M7 14H13')
 function show(n){
  current=n;calculate()
- $('nav').innerHTML=pages.map((p,i)=>`<button class="${n===i?'active':''}" onclick="show(${i})"><svg viewBox="0 0 24 24"><path d="${icons[i]}"/></svg>${p}</button>`).join('')
- $('page').innerHTML=`<div class=row><div class=tag>${labels[n].toUpperCase()}</div><span class=badge>● ${rows.length?rows.length+' loans':'No portfolio loaded'}</span></div><h1>${pages[n]}</h1><p>${rows.length?esc(source)+' · '+stress+'× scenario':n===0?'Upload your loan portfolio to calculate exposure, asset quality and expected losses.':''}</p>`+(!rows.length&&n>0&&n<4?'<section><p>Load a portfolio to review this section.</p><button onclick="show(0)">Go to dashboard →</button></section>':[dashboard,accounts,provisions,reports,sources,profile][n]())
+ $('nav').innerHTML=[0,1,6,7,2,8,9,3,4,5].map(i=>`<button class="${n===i?'active':''}" onclick="show(${i})"><svg viewBox="0 0 24 24"><path d="${icons[i]}"/></svg>${pages[i]}</button>`).join('')
+ $('page').innerHTML=`<div class=row><div class=tag>${labels[n].toUpperCase()}</div><span class=badge>● ${rows.length?rows.length+' loans':'No portfolio loaded'}</span></div><h1>${pages[n]}</h1><p>${rows.length?esc(source)+' · '+stress+'× scenario':n===0?'Upload your loan portfolio to calculate exposure, asset quality and expected losses.':''}</p>`+(!rows.length&&n>0&&![4,5].includes(n)?'<section><p>Load a portfolio to review this section.</p><button onclick="show(0)">Go to dashboard →</button></section>':n>=6&&!extended()?'<section>Upload the 68-column workbook or 35-column raw inputs to use this view. <button onclick="show(0)">Dashboard</button></section>':[dashboard,accounts,provisions,reports,sources,profile,analytics,lab,reviewDesk,board][n]())
+ if(extended()&&rows[0].generated)$('page').insertAdjacentHTML('afterbegin','<p class=warn>Experimental estimates from raw inputs · uncalibrated · synthetic use only</p>')
  if(n===1&&rows.length)filterRows(0)
+ if(n===8&&extended())renderCases(0)
  window.scrollTo(0,0)
 }
 $('theme').onclick=()=>$('theme').textContent=document.body.classList.toggle('light')?'☾　 Dark mode':'☼　 Light mode'
